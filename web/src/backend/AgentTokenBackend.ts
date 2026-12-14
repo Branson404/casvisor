@@ -14,14 +14,40 @@
 
 import {get, post} from "@/backend/request";
 
-export function getAgentTokens() {
-  return get("/api/get-agent-tokens");
+export interface AgentTokenRequest {
+  displayName: string;
+  assets: string[];
+  readOnly: boolean;
+  hours: number;
+  requireTask: boolean;
+  sqlWrite: string;
+  sqlSchema: string;
+  sqlDestructive: string;
+  maxCommands: number;
+  maxWriteBytes: number;
+  maxDenials: number;
 }
 
-export function addAgentToken(token: {displayName: string; assets: string[]; readOnly: boolean; hours: number}) {
+export function getAgentTokens(all = false) {
+  return get("/api/get-agent-tokens", all ? {all: "true"} : undefined);
+}
+
+export function addAgentToken(token: AgentTokenRequest) {
   return post("/api/add-agent-token", {}, token);
 }
 
 export function revokeAgentToken(id: string) {
   return post("/api/revoke-agent-token", {id});
+}
+
+export function pauseAgentToken(id: string) {
+  return post("/api/pause-agent-token", {id});
+}
+
+export function resumeAgentToken(id: string) {
+  return post("/api/resume-agent-token", {id});
+}
+
+export function getAgentTimeline(id: string) {
+  return get("/api/get-agent-timeline", {id});
 }

@@ -176,6 +176,11 @@ func (a *Adapter) createTable() {
 		panic(err)
 	}
 
+	err = a.engine.Sync2(new(AgentTask))
+	if err != nil {
+		panic(err)
+	}
+
 	err = a.engine.Sync2(new(SshHostKey))
 	if err != nil {
 		panic(err)

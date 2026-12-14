@@ -46,12 +46,50 @@ type AgentToken struct {
 	// Assets are the names of the assets the agent may reach, any the user may reach when empty
 	Assets []string `xorm:"mediumtext" json:"assets"`
 	// ReadOnly lets the agent list assets and read files, but not run commands or write files
-	ReadOnly     bool   `json:"readOnly"`
+	ReadOnly bool `json:"readOnly"`
+	// RequireTask makes the agent declare its task with start_task before it reaches assets
+	RequireTask bool `json:"requireTask"`
+	// SqlWrite, SqlSchema and SqlDestructive are what happens to the SQL statements of the agent that
+	// change data, change the schema or destroy data at once: Allow, Review or Block
+	SqlWrite       string `xorm:"varchar(20)" json:"sqlWrite"`
+	SqlSchema      string `xorm:"varchar(20)" json:"sqlSchema"`
+	SqlDestructive string `xorm:"varchar(20)" json:"sqlDestructive"`
+
+	// the limits that pause the token once they are reached, none when 0
+	MaxCommands   int    `json:"maxCommands"`
+	MaxWriteBytes int64  `json:"maxWriteBytes"`
+	MaxDenials    int    `json:"maxDenials"`
+	CommandCount  int    `json:"commandCount"`
+	WriteBytes    int64  `json:"writeBytes"`
+	DenialCount   int    `json:"denialCount"`
+	PausedTime    string `xorm:"varchar(100)" json:"pausedTime"`
+	PausedReason  string `xorm:"varchar(500)" json:"pausedReason"`
+
 	ClientIp     string `xorm:"varchar(100)" json:"clientIp"`
 	ExpireTime   string `xorm:"varchar(100)" json:"expireTime"`
 	LastUsedTime string `xorm:"varchar(100)" json:"lastUsedTime"`
 	IsRevoked    bool   `json:"isRevoked"`
 	RevokedBy    string `xorm:"varchar(200)" json:"revokedBy"`
+}
+
+const (
+	AgentSqlAllow  = "Allow"
+	AgentSqlReview = "Review"
+	AgentSqlBlock  = "Block"
+)
+
+func normalizeAgentSqlAction(action string, defaultAction string, allowAllow bool) (string, error) {
+	switch action {
+	case "":
+		return defaultAction, nil
+	case AgentSqlReview, AgentSqlBlock:
+		return action, nil
+	case AgentSqlAllow:
+		if allowAllow {
+			return action, nil
+		}
+	}
+	return "", fmt.Errorf("invalid SQL action: %s", action)
 }
 
 func (token *AgentToken) GetId() string {
@@ -93,6 +131,23 @@ func AddAgentToken(token *AgentToken, hours int) (*AgentToken, string, error) {
 		token.DisplayName = string(runes)
 	}
 
+	var err error
+	token.SqlWrite, err = normalizeAgentSqlAction(token.SqlWrite, AgentSqlReview, true)
+	if err != nil {
+		return nil, "", err
+	}
+	token.SqlSchema, err = normalizeAgentSqlAction(token.SqlSchema, AgentSqlReview, true)
+	if err != nil {
+		return nil, "", err
+	}
+	token.SqlDestructive, err = normalizeAgentSqlAction(token.SqlDestructive, AgentSqlBlock, false)
+	if err != nil {
+		return nil, "", err
+	}
+	if token.MaxCommands < 0 || token.MaxWriteBytes < 0 || token.MaxDenials < 0 {
+		return nil, "", fmt.Errorf("the limits of an agent token can not be negative")
+	}
+
 	assets := []string{}
 	for _, name := range token.Assets {
 		name = strings.TrimSpace(name)
@@ -124,8 +179,17 @@ func AddAgentToken(token *AgentToken, hours int) (*AgentToken, string, error) {
 		User:        token.User,
 		Assets:      assets,
 		ReadOnly:    token.ReadOnly,
-		ClientIp:    token.ClientIp,
-		ExpireTime:  now.Add(time.Duration(hours) * time.Hour).Format(time.RFC3339),
+		RequireTask: token.RequireTask,
+
+		SqlWrite:       token.SqlWrite,
+		SqlSchema:      token.SqlSchema,
+		SqlDestructive: token.SqlDestructive,
+		MaxCommands:    token.MaxCommands,
+		MaxWriteBytes:  token.MaxWriteBytes,
+		MaxDenials:     token.MaxDenials,
+
+		ClientIp:   token.ClientIp,
+		ExpireTime: now.Add(time.Duration(hours) * time.Hour).Format(time.RFC3339),
 	}
 	_, err = adapter.engine.Insert(res)
 	if err != nil {
@@ -167,13 +231,20 @@ func GetAgentToken(id string) (*AgentToken, error) {
 	return token, nil
 }
 
-// GetAgentTokens returns the tokens of the organization that are not revoked or expired, of
-// all its users when userId is empty.
-func GetAgentTokens(owner string, userId string) ([]*AgentToken, error) {
+// GetAgentTokens returns the tokens of the organization, of all its users when userId is empty,
+// those that are revoked or expired too when all is set.
+func GetAgentTokens(owner string, userId string, all bool) ([]*AgentToken, error) {
 	tokens := []*AgentToken{}
-	err := adapter.engine.Desc("created_time").Find(&tokens, &AgentToken{Owner: owner, User: userId})
+	query := adapter.engine.Desc("created_time")
+	if all {
+		query = query.Limit(500)
+	}
+	err := query.Find(&tokens, &AgentToken{Owner: owner, User: userId})
 	if err != nil {
 		return nil, err
+	}
+	if all {
+		return tokens, nil
 	}
 
 	res := []*AgentToken{}

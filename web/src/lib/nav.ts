@@ -120,7 +120,7 @@ export function getNavGroups(account: Account | null | undefined): NavGroup[] {
     key: "/agent-tokens",
     label: i18next.t("general:Agent tokens"),
     icon: Bot,
-    description: i18next.t("general:Let AI agents like Claude Code and Codex work on SSH assets, with your permissions and under the command rules"),
+    description: i18next.t("general:Let AI agents like Claude Code and Codex work on servers, databases and Kubernetes, with your permissions and under the command rules"),
   });
   accountItems.push({
     key: "/agent-reviews",

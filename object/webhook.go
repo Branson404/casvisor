@@ -51,6 +51,7 @@ const (
 	WebhookEventAccountRiskFound      = "account_risk.found"
 	WebhookEventAccountBackupFailed   = "account_backup.failed"
 	WebhookEventReportFailed          = "report.failed"
+	WebhookEventAgentTokenPaused      = "agent_token.paused"
 	WebhookEventTest                  = "test"
 )
 
@@ -61,6 +62,7 @@ var webhookEvents = []string{
 	WebhookEventCommandReviewCreated, WebhookEventCommandReviewReviewed,
 	WebhookEventJobSucceeded, WebhookEventJobFailed, WebhookEventJobScheduleMissed,
 	WebhookEventAccountRiskFound, WebhookEventAccountBackupFailed, WebhookEventReportFailed,
+	WebhookEventAgentTokenPaused,
 }
 
 // Webhook posts the events of its organization that it subscribes to, to a URL: as JSON, or as a

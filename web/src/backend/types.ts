@@ -511,6 +511,43 @@ export interface AgentToken {
   clientIp: string;
   expireTime: string;
   lastUsedTime: string;
+  isRevoked?: boolean;
+  revokedBy?: string;
+  /** whether the agent has to say what it is doing with start_task before it works on the assets */
+  requireTask?: boolean;
+  /** Allow, Review or Block, for the statements that change data, change the schema and destroy data at once */
+  sqlWrite?: string;
+  sqlSchema?: string;
+  sqlDestructive?: string;
+  /** the limits after which the agent is paused, none when 0 */
+  maxCommands?: number;
+  maxWriteBytes?: number;
+  maxDenials?: number;
+  commandCount?: number;
+  writeBytes?: number;
+  denialCount?: number;
+  pausedTime?: string;
+  pausedReason?: string;
+}
+
+/** What an AI agent said it was about to do with start_task. */
+export interface AgentTask {
+  owner: string;
+  name: string;
+  createdTime: string;
+  token: string;
+  user: string;
+  summary: string;
+  assets: string[] | null;
+  status: string;
+  finishedTime: string;
+  result: string;
+}
+
+export interface AgentTimeline {
+  token: AgentToken;
+  tasks: AgentTask[] | null;
+  commands: Command[] | null;
 }
 
 export interface SshGateway {
@@ -587,6 +624,9 @@ export interface CommandReview {
   reviewer: string;
   reviewedTime: string;
   comment: string;
+  /** the task the AI agent said it was on, and the tool it called */
+  task?: string;
+  tool?: string;
 }
 
 export interface Command {
@@ -610,6 +650,14 @@ export interface Command {
   statusCode?: number;
   duration: number;
   error: string;
+  /** the agent token, the MCP tool and the task of a command of an AI agent */
+  agentToken?: string;
+  tool?: string;
+  task?: string;
+  /** what the agent got back, cut at 8 KB, and how much of it was redacted or withheld */
+  output?: string;
+  redacted?: number;
+  withheld?: number;
 }
 
 export interface SqlResult {

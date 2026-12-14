@@ -26,6 +26,7 @@ import {CrudListPage} from "@/components/crud/CrudListPage";
 import {dateColumn, textColumn} from "@/components/crud/columns";
 import type {ColumnDef, TableQuery} from "@/components/crud/types";
 import {useAccount} from "@/hooks/use-account";
+import {getAgentRuleLabel, isBuiltinAgentRule} from "@/lib/agent";
 import * as Setting from "@/lib/setting";
 
 const allStatuses = "@all";
@@ -111,7 +112,12 @@ export default function CommandReviewListPage() {
       title: i18next.t("command:Command"),
       width: 320,
       searchable: true,
-      render: (value) => <code className="line-clamp-3 whitespace-pre-wrap break-all font-mono text-xs" title={value}>{value}</code>,
+      render: (value, review) => (
+        <div className="space-y-1">
+          <code className="line-clamp-3 whitespace-pre-wrap break-all font-mono text-xs" title={value}>{value}</code>
+          {review.task ? <div className="line-clamp-2 text-xs text-muted-foreground" title={review.task}>{i18next.t("agentReview:The agent says it is doing")}: {review.task}</div> : null}
+        </div>
+      ),
     },
     {
       dataIndex: "status",
@@ -142,7 +148,15 @@ export default function CommandReviewListPage() {
       dataIndex: "rule",
       title: i18next.t("command:Rule"),
       width: 150,
-      render: (value) => (value ? <Link to={`/command-rules/${Setting.getIdPath(value)}`} className="underline-offset-4 hover:underline">{Setting.getShortName(value)}</Link> : null),
+      render: (value) => {
+        if (!value) {
+          return null;
+        }
+        if (isBuiltinAgentRule(value)) {
+          return <span className="text-xs">{getAgentRuleLabel(value)}</span>;
+        }
+        return <Link to={`/command-rules/${Setting.getIdPath(value)}`} className="underline-offset-4 hover:underline">{Setting.getShortName(value)}</Link>;
+      },
     },
     {
       dataIndex: "session",

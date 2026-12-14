@@ -15,7 +15,7 @@
 import * as React from "react";
 import i18next from "i18next";
 import {Link} from "react-router-dom";
-import {Copy, Plus} from "lucide-react";
+import {ChevronDown, Copy, Pause, Play, Plus} from "lucide-react";
 import * as AgentTokenBackend from "@/backend/AgentTokenBackend";
 import * as AssetBackend from "@/backend/AssetBackend";
 import type {AgentToken, Asset} from "@/backend/types";
@@ -32,6 +32,7 @@ import {Switch} from "@/components/ui/switch";
 import {Table, TableBody, TableCell, TableHead, TableHeader, TableRow} from "@/components/ui/table";
 import {useAccount} from "@/hooks/use-account";
 import {copyText} from "@/lib/gateway";
+import {AgentTokenStatus, isAgentProtocol, isAgentTokenOver, isAgentTokenPaused} from "@/lib/agent";
 import * as Setting from "@/lib/setting";
 
 const tokenPlaceholder = "<agent token>";
@@ -72,7 +73,19 @@ function ConnectInstructions({token}: {token: string}) {
   );
 }
 
-/** The tokens with which AI agents reach SSH assets through the MCP server of Casvisor. */
+function LimitInput({label, description, value, onChange}: {label: string; description: string; value: string; onChange: (value: string) => void}) {
+  return (
+    <label className="grid grid-cols-[1fr_7rem] items-center gap-3 text-sm">
+      <span>
+        <span className="font-medium">{label}</span>
+        <span className="block text-muted-foreground">{description}</span>
+      </span>
+      <Input type="number" min={0} value={value} placeholder={i18next.t("agentToken:No limit")} onChange={(e) => onChange(e.target.value)} />
+    </label>
+  );
+}
+
+/** The tokens with which AI agents reach assets through the MCP server of Casvisor. */
 export default function AgentTokenListPage() {
   const {account} = useAccount();
   const isAdmin = Setting.isAdminUser(account);
@@ -84,6 +97,15 @@ export default function AgentTokenListPage() {
   const [selectedAssets, setSelectedAssets] = React.useState<string[]>([]);
   const [readOnly, setReadOnly] = React.useState(false);
   const [hours, setHours] = React.useState("720");
+  const [requireTask, setRequireTask] = React.useState(false);
+  const [sqlWrite, setSqlWrite] = React.useState("Review");
+  const [sqlSchema, setSqlSchema] = React.useState("Review");
+  const [sqlDestructive, setSqlDestructive] = React.useState("Block");
+  const [maxCommands, setMaxCommands] = React.useState("");
+  const [maxWriteKb, setMaxWriteKb] = React.useState("");
+  const [maxDenials, setMaxDenials] = React.useState("5");
+  const [showMore, setShowMore] = React.useState(false);
+  const [showAll, setShowAll] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
   const [newToken, setNewToken] = React.useState("");
 
@@ -91,7 +113,7 @@ export default function AgentTokenListPage() {
 
   const refresh = React.useCallback(() => {
     setLoading(true);
-    AgentTokenBackend.getAgentTokens().then((res) => {
+    AgentTokenBackend.getAgentTokens(showAll).then((res) => {
       setLoading(false);
       if (res.status === "ok") {
         setTokens(res.data ?? []);
@@ -100,7 +122,7 @@ export default function AgentTokenListPage() {
         Setting.showMessage("error", res.msg);
       }
     });
-  }, []);
+  }, [showAll]);
 
   React.useEffect(() => {
     refresh();
@@ -112,20 +134,33 @@ export default function AgentTokenListPage() {
     }
     AssetBackend.getAssets(account.owner).then((res) => {
       if (res.status === "ok") {
-        setAssets((res.data ?? []).filter((asset: Asset) => asset.protocol === "SSH"));
+        setAssets((res.data ?? []).filter((asset: Asset) => isAgentProtocol(asset.protocol)));
       }
     });
   }, [account]);
 
   const add = () => {
     setAdding(true);
-    AgentTokenBackend.addAgentToken({displayName: displayName.trim(), assets: selectedAssets, readOnly, hours: Number(hours)}).then((res) => {
+    AgentTokenBackend.addAgentToken({
+      displayName: displayName.trim(),
+      assets: selectedAssets,
+      readOnly,
+      hours: Number(hours),
+      requireTask,
+      sqlWrite,
+      sqlSchema,
+      sqlDestructive,
+      maxCommands: Number(maxCommands) || 0,
+      maxWriteBytes: (Number(maxWriteKb) || 0) * 1024,
+      maxDenials: Number(maxDenials) || 0,
+    }).then((res) => {
       setAdding(false);
       if (res.status === "ok") {
         setOpen(false);
         setDisplayName("");
         setSelectedAssets([]);
         setReadOnly(false);
+        setRequireTask(false);
         setNewToken(res.data.token);
         refresh();
       } else {
@@ -134,13 +169,16 @@ export default function AgentTokenListPage() {
     });
   };
 
-  const revoke = (token: AgentToken) => AgentTokenBackend.revokeAgentToken(Setting.getIdFromObject(token)).then((res) => {
+  const run = (call: Promise<any>) => call.then((res) => {
     if (res.status === "ok") {
       refresh();
     } else {
       Setting.showMessage("error", res.msg);
     }
   });
+  const revoke = (token: AgentToken) => run(AgentTokenBackend.revokeAgentToken(Setting.getIdFromObject(token)));
+  const pause = (token: AgentToken) => run(AgentTokenBackend.pauseAgentToken(Setting.getIdFromObject(token)));
+  const resume = (token: AgentToken) => run(AgentTokenBackend.resumeAgentToken(Setting.getIdFromObject(token)));
 
   const expiryOptions = [
     {id: "24", name: i18next.t("agentToken:1 day")},
@@ -149,18 +187,29 @@ export default function AgentTokenListPage() {
     {id: "2160", name: i18next.t("agentToken:90 days")},
     {id: "8760", name: i18next.t("agentToken:365 days")},
   ];
+  const sqlOptions = [
+    {id: "Allow", name: i18next.t("agentToken:Run")},
+    {id: "Review", name: i18next.t("agentToken:Wait for approval")},
+    {id: "Block", name: i18next.t("agentToken:Refuse")},
+  ];
   const columnCount = isAdmin ? 7 : 6;
 
   return (
     <div className="space-y-4">
       <PageHeader
         title={i18next.t("general:Agent tokens")}
-        description={i18next.t("general:Let AI agents like Claude Code and Codex work on SSH assets, with your permissions and under the command rules")}
+        description={i18next.t("general:Let AI agents like Claude Code and Codex work on servers, databases and Kubernetes, with your permissions and under the command rules")}
         actions={(
-          <Button onClick={() => setOpen(true)}>
-            <Plus />
-            {i18next.t("agentToken:Add agent token")}
-          </Button>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Switch checked={showAll} onCheckedChange={setShowAll} />
+              {i18next.t("agentToken:Show revoked and expired")}
+            </label>
+            <Button onClick={() => setOpen(true)}>
+              <Plus />
+              {i18next.t("agentToken:Add agent token")}
+            </Button>
+          </div>
         )}
       />
 
@@ -168,7 +217,7 @@ export default function AgentTokenListPage() {
         <CardHeader>
           <CardTitle className="text-base">{i18next.t("agentToken:How it works")}</CardTitle>
           <CardDescription>
-            {i18next.t("agentToken:The agent calls the MCP server of Casvisor to list assets, run commands, read files and write files. It never gets the passwords or keys of the assets. Commands matching a Review rule wait for your approval or an administrator's, those matching a Block rule are refused, and every action is recorded in a session")}
+            {i18next.t("agentToken:The agent calls the MCP server of Casvisor to list assets, run commands, read and write files, run SQL and work in Kubernetes containers. It never gets the passwords or keys of the assets, and the secrets in what it reads are redacted. Commands matching a Review rule wait for your approval or an administrator's, those matching a Block rule are refused, and every action is recorded with what the agent got back")}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1 text-sm">
@@ -215,7 +264,7 @@ export default function AgentTokenListPage() {
               <TableHead className="w-28">{i18next.t("agentToken:Access")}</TableHead>
               <TableHead className="w-44">{i18next.t("agentToken:Expire time")}</TableHead>
               <TableHead className="w-44">{i18next.t("agentToken:Last used time")}</TableHead>
-              <TableHead className="w-24" />
+              <TableHead className="w-36" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -227,20 +276,42 @@ export default function AgentTokenListPage() {
               </TableRow>
             ) : tokens.map((token) => (
               <TableRow key={token.name}>
-                <TableCell className="font-medium">{token.displayName || "-"}</TableCell>
+                <TableCell className="max-w-64 whitespace-normal font-medium">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link to={`/agent-tokens/${Setting.getIdPath(token.owner, token.name)}`} className="text-primary underline-offset-4 hover:underline">{token.displayName || token.name}</Link>
+                    <AgentTokenStatus token={token} />
+                  </div>
+                  {isAgentTokenPaused(token) && token.pausedReason ? <div className="text-xs font-normal text-muted-foreground">{token.pausedReason}</div> : null}
+                </TableCell>
                 {isAdmin ? <TableCell>{Setting.getShortName(token.user)}</TableCell> : null}
                 <TableCell className="max-w-xs break-all">
                   {token.assets?.length ? token.assets.join(", ") : <span className="text-muted-foreground">{i18next.t("agentToken:All my assets")}</span>}
                 </TableCell>
                 <TableCell>
-                  {token.readOnly ? <Badge variant="secondary">{i18next.t("agentToken:Read-only")}</Badge> : <Badge>{i18next.t("agentToken:Read and write")}</Badge>}
+                  <div className="flex flex-wrap gap-1">
+                    {token.readOnly ? <Badge variant="secondary">{i18next.t("agentToken:Read-only")}</Badge> : <Badge>{i18next.t("agentToken:Read and write")}</Badge>}
+                    {token.requireTask ? <Badge variant="outline">{i18next.t("agentToken:Task required")}</Badge> : null}
+                  </div>
                 </TableCell>
                 <TableCell>{Setting.getFormattedDate(token.expireTime)}</TableCell>
                 <TableCell>{token.lastUsedTime ? Setting.getFormattedDate(token.lastUsedTime) : "-"}</TableCell>
                 <TableCell className="text-right">
-                  <ConfirmButton size="sm" variant="destructive" onConfirm={() => revoke(token)}>
-                    {i18next.t("agentToken:Revoke")}
-                  </ConfirmButton>
+                  {isAgentTokenOver(token) ? null : (
+                    <div className="flex justify-end gap-2">
+                      {isAgentTokenPaused(token) ? (
+                        <Button size="icon" variant="outline" className="h-8 w-8" title={i18next.t("agentToken:Resume")} aria-label={i18next.t("agentToken:Resume")} onClick={() => resume(token)}>
+                          <Play />
+                        </Button>
+                      ) : (
+                        <Button size="icon" variant="outline" className="h-8 w-8" title={i18next.t("agentToken:Pause")} aria-label={i18next.t("agentToken:Pause")} onClick={() => pause(token)}>
+                          <Pause />
+                        </Button>
+                      )}
+                      <ConfirmButton size="sm" variant="destructive" onConfirm={() => revoke(token)}>
+                        {i18next.t("agentToken:Revoke")}
+                      </ConfirmButton>
+                    </div>
+                  )}
                 </TableCell>
               </TableRow>
             ))}
@@ -249,7 +320,7 @@ export default function AgentTokenListPage() {
       </Card>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{i18next.t("agentToken:Add agent token")}</DialogTitle>
           </DialogHeader>
@@ -272,7 +343,7 @@ export default function AgentTokenListPage() {
                 value={selectedAssets}
                 onChange={setSelectedAssets}
                 options={assets.map((asset) => ({value: asset.name, label: asset.displayName || asset.name, keywords: asset.name}))}
-                placeholder={i18next.t("agentToken:All the SSH assets I may reach")}
+                placeholder={i18next.t("agentToken:All the assets I may reach")}
               />
             </div>
             <div className="space-y-1">
@@ -282,10 +353,48 @@ export default function AgentTokenListPage() {
             <label className="flex items-center justify-between gap-4 text-sm">
               <span>
                 <span className="font-medium">{i18next.t("agentToken:Read-only")}</span>
-                <span className="block text-muted-foreground">{i18next.t("agentToken:The agent may list assets and read files, but not run commands or write files")}</span>
+                <span className="block text-muted-foreground">{i18next.t("agentToken:The agent may list assets, read files and logs and run SQL that only reads, but not run commands, write files or change data")}</span>
               </span>
               <Switch checked={readOnly} onCheckedChange={setReadOnly} />
             </label>
+            <label className="flex items-center justify-between gap-4 text-sm">
+              <span>
+                <span className="font-medium">{i18next.t("agentToken:Require a task")}</span>
+                <span className="block text-muted-foreground">{i18next.t("agentToken:The agent says what the user asked it to do and the assets it needs before it starts; the reviewers see it, and anything on other assets waits for approval")}</span>
+              </span>
+              <Switch checked={requireTask} onCheckedChange={setRequireTask} />
+            </label>
+            <button type="button" className="flex items-center gap-1 text-sm font-medium text-primary" onClick={() => setShowMore(!showMore)}>
+              <ChevronDown className={showMore ? "h-4 w-4 rotate-180 transition-transform" : "h-4 w-4 transition-transform"} />
+              {i18next.t("agentToken:SQL and limits")}
+            </button>
+            {showMore ? (
+              <div className="space-y-3 rounded-md border p-3">
+                {readOnly ? null : (
+                  <>
+                    <div className="grid grid-cols-[1fr_10rem] items-center gap-3 text-sm">
+                      <span className="font-medium">{i18next.t("agentToken:Statements that change data")}</span>
+                      <SelectField value={sqlWrite} onChange={setSqlWrite} options={sqlOptions} allowUnknownValue={false} />
+                    </div>
+                    <div className="grid grid-cols-[1fr_10rem] items-center gap-3 text-sm">
+                      <span className="font-medium">{i18next.t("agentToken:Statements that change the schema")}</span>
+                      <SelectField value={sqlSchema} onChange={setSqlSchema} options={sqlOptions} allowUnknownValue={false} />
+                    </div>
+                    <div className="grid grid-cols-[1fr_10rem] items-center gap-3 text-sm">
+                      <span>
+                        <span className="font-medium">{i18next.t("agentToken:Statements that destroy data")}</span>
+                        <span className="block text-muted-foreground">{i18next.t("agentToken:DROP, TRUNCATE, and UPDATE or DELETE without a WHERE")}</span>
+                      </span>
+                      <SelectField value={sqlDestructive} onChange={setSqlDestructive} options={sqlOptions.filter((option) => option.id !== "Allow")} allowUnknownValue={false} />
+                    </div>
+                  </>
+                )}
+                <p className="text-sm text-muted-foreground">{i18next.t("agentToken:The agent is paused once it reaches a limit, until you resume it")}</p>
+                <LimitInput label={i18next.t("agentToken:Commands")} description={i18next.t("agentToken:Commands, statements and file writes in all")} value={maxCommands} onChange={setMaxCommands} />
+                {readOnly ? null : <LimitInput label={i18next.t("agentToken:Written KB")} description={i18next.t("agentToken:The size of the files it writes, in KB")} value={maxWriteKb} onChange={setMaxWriteKb} />}
+                <LimitInput label={i18next.t("agentToken:Refusals")} description={i18next.t("agentToken:Blocked or rejected actions, a sign it tries to get around the rules")} value={maxDenials} onChange={setMaxDenials} />
+              </div>
+            ) : null}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>{i18next.t("general:Cancel")}</Button>
               <Button type="submit" loading={adding}>{i18next.t("general:Add")}</Button>

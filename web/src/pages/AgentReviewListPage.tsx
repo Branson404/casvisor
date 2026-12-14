@@ -22,6 +22,7 @@ import {Button} from "@/components/ui/button";
 import {Card, CardContent, CardDescription, CardHeader, CardTitle} from "@/components/ui/card";
 import {Textarea} from "@/components/ui/textarea";
 import {cn} from "@/lib/utils";
+import {getAgentRuleLabel} from "@/lib/agent";
 import * as Setting from "@/lib/setting";
 import {CommandReviewStatusBadge} from "@/pages/CommandReviewListPage";
 
@@ -74,10 +75,16 @@ function PendingReview({review, onDone}: {review: CommandReview; onDone: () => v
           <CommandReviewStatusBadge status={review.status} />
         </div>
         <CardDescription>
-          {[Setting.getFormattedDate(review.createdTime), review.rule ? Setting.getShortName(review.rule) : ""].filter(Boolean).join(", ")}
+          {[Setting.getFormattedDate(review.createdTime), review.tool ?? "", review.rule ? getAgentRuleLabel(review.rule) : ""].filter(Boolean).join(", ")}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {review.task ? (
+          <p className="rounded-md border border-dashed px-3 py-2 text-sm">
+            <span className="text-muted-foreground">{i18next.t("agentReview:The agent says it is doing")}: </span>
+            {review.task}
+          </p>
+        ) : null}
         <ReviewText text={review.text} />
         <p className="text-sm text-muted-foreground">{i18next.t("agentReview:Approve it and your agent runs it when it asks again, within the next minutes")}</p>
         <Textarea value={comment} rows={2} placeholder={i18next.t("agentReview:Comment, shown to the agent")} onChange={(e) => setComment(e.target.value)} />

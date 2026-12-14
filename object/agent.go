@@ -73,6 +73,9 @@ type AgentCaller struct {
 	UserAgent string
 	// BaseUrl is where Casvisor is reached, to tell the user where to approve
 	BaseUrl string
+
+	task     *AgentTask
+	taskRead bool
 }
 
 type agentUser struct {
@@ -311,6 +314,35 @@ func StartAgentSessionChecker() {
 // as the account with the action, through an agent. It returns the asset, the asset with the
 // credentials of the account to connect with, and the account, "" for the asset's own.
 func (c *AgentCaller) resolveAsset(name string, account string, action string) (*Asset, *Asset, string, error) {
+	return c.resolveAssetOf(name, account, action, agentKindSsh)
+}
+
+const (
+	agentKindSsh        = "SSH"
+	agentKindDatabase   = "database"
+	agentKindKubernetes = "Kubernetes"
+)
+
+// getAgentKind tells which tools reach the asset: SSH, database or Kubernetes, "" for none.
+func getAgentKind(asset *Asset) string {
+	switch {
+	case strings.EqualFold(asset.Protocol, "SSH"):
+		return agentKindSsh
+	case IsDatabaseProtocol(asset.Protocol):
+		return agentKindDatabase
+	case asset.Protocol == ProtocolKubernetes:
+		return agentKindKubernetes
+	}
+	return ""
+}
+
+var agentKindTools = map[string]string{
+	agentKindSsh:        "exec, read_file and write_file",
+	agentKindDatabase:   "sql_query",
+	agentKindKubernetes: "k8s_pods, k8s_exec and k8s_logs",
+}
+
+func (c *AgentCaller) resolveAssetOf(name string, account string, action string, kind string) (*Asset, *Asset, string, error) {
 	name = strings.TrimSpace(name)
 	if owner, rest, ok := strings.Cut(name, "/"); ok {
 		if owner != c.Token.Owner {
@@ -332,8 +364,11 @@ func (c *AgentCaller) resolveAsset(name string, account string, action string) (
 	if asset == nil {
 		return nil, nil, "", fmt.Errorf("the asset: %s does not exist, call list_assets to see the assets you can reach", name)
 	}
-	if !strings.EqualFold(asset.Protocol, "SSH") {
-		return nil, nil, "", fmt.Errorf("the asset: %s is a %s asset, agents can only reach SSH assets", name, asset.Protocol)
+	if assetKind := getAgentKind(asset); assetKind != kind {
+		if assetKind == "" {
+			return nil, nil, "", fmt.Errorf("the asset: %s is a %s asset, which agents can't reach", name, asset.Protocol)
+		}
+		return nil, nil, "", fmt.Errorf("the asset: %s is a %s asset, reach it with %s", name, asset.Protocol, agentKindTools[assetKind])
 	}
 
 	account = strings.TrimSpace(account)
@@ -382,44 +417,110 @@ func (c *AgentCaller) resolveAsset(name string, account string, action string) (
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if target.Username == "" {
+	if target.Username == "" && kind == agentKindSsh {
 		return nil, nil, "", fmt.Errorf("the asset: %s has no username, ask the administrator to set its account", name)
 	}
 	return asset, target, account, nil
 }
 
-// checkCommand applies the command rules to what the agent is about to do, ruleText being what
-// the rules match and text what is recorded and shown to the reviewers. It returns the command
-// to record once it has run, or the result to give the agent when it may not run now.
-func (c *AgentCaller) checkCommand(asset *Asset, sessionId string, ruleText string, text string) (*Command, *AgentResult, error) {
-	command := &Command{
-		Owner:    asset.Owner,
-		Session:  sessionId,
-		Asset:    asset.GetId(),
-		User:     c.Token.User,
-		ClientIp: c.ClientIp,
-		Text:     text,
-		Protocol: agentCommandProtocol,
+const (
+	AgentToolListAssets = "list_assets"
+	AgentToolExec       = "exec"
+	AgentToolReadFile   = "read_file"
+	AgentToolWriteFile  = "write_file"
+	AgentToolSqlQuery   = "sql_query"
+	AgentToolK8sPods    = "k8s_pods"
+	AgentToolK8sExec    = "k8s_exec"
+	AgentToolK8sLogs    = "k8s_logs"
+	AgentToolStartTask  = "start_task"
+	AgentToolFinishTask = "finish_task"
+
+	agentRecordOutputLimit = 8 * 1024
+)
+
+// tools that reach into assets, which a token that requires a task can only call on a task
+var agentTaskTools = []string{AgentToolExec, AgentToolReadFile, AgentToolWriteFile, AgentToolSqlQuery, AgentToolK8sExec, AgentToolK8sLogs}
+
+// Check tells the agent why it may not call the tool now, nil when it may.
+func (c *AgentCaller) Check(tool string) (*AgentResult, error) {
+	if c.Token.IsPaused() {
+		return c.pausedResult(), nil
 	}
-	rule, err := matchJobRule(c.User, asset, ruleText)
+	if !c.Token.RequireTask || !slices.Contains(agentTaskTools, tool) {
+		return nil, nil
+	}
+	task, err := c.getTask()
+	if err != nil {
+		return nil, err
+	}
+	if task == nil {
+		return agentError("This agent token requires a task: call start_task first with what the user asked you to do and the assets you need, then call this tool again."), nil
+	}
+	return nil, nil
+}
+
+// getTask returns the task the agent is on, read once per request.
+func (c *AgentCaller) getTask() (*AgentTask, error) {
+	if c.taskRead {
+		return c.task, nil
+	}
+	task, err := getActiveAgentTask(c.Token)
+	if err != nil {
+		return nil, err
+	}
+	c.task, c.taskRead = task, true
+	return task, nil
+}
+
+func (c *AgentCaller) newCommand(asset *Asset, sessionId string, tool string, text string) *Command {
+	command := &Command{
+		Owner:      asset.Owner,
+		Session:    sessionId,
+		Asset:      asset.GetId(),
+		User:       c.Token.User,
+		ClientIp:   c.ClientIp,
+		Text:       text,
+		Protocol:   agentCommandProtocol,
+		AgentToken: c.Token.GetId(),
+		Tool:       tool,
+	}
+	if task, err := c.getTask(); err == nil && task != nil {
+		command.Task = task.Name
+		command.TaskSummary = task.Summary
+	}
+	return command
+}
+
+// checkCommand applies the rule matched for what the agent is about to do, the task and the
+// limits of its token; text is what is recorded and shown to the reviewers. It returns the command
+// to record once it has run, or the result to give the agent when it may not run now.
+func (c *AgentCaller) checkCommand(asset *Asset, sessionId string, tool string, rule *CommandRule, text string) (*Command, *AgentResult, error) {
+	command := c.newCommand(asset, sessionId, tool, text)
+	task, err := c.getTask()
 	if err != nil {
 		return nil, nil, err
 	}
-	if rule == nil {
-		return command, nil, nil
+	if rule == nil || rule.Action == CommandActionAlert {
+		if outside := getOutsideTaskRule(task, asset); outside != nil {
+			rule = outside
+		}
 	}
-	command.Action = rule.Action
-	command.Rule = rule.GetId()
+	if rule != nil {
+		command.Action = rule.Action
+		command.Rule = rule.GetId()
+	}
 
-	switch rule.Action {
-	case CommandActionBlock:
+	if rule != nil && rule.Action == CommandActionBlock {
 		command.Error = fmt.Sprintf("the command is blocked by the rule: %s", rule.GetDisplayName())
 		err = AddCommand(command)
 		if err != nil {
 			return nil, nil, err
 		}
+		c.countDenial()
 		return nil, agentError("Blocked: %s. Do not try to do the same thing in another way, tell the user that the rule does not allow it.", command.Error), nil
-	case CommandActionReview:
+	}
+
+	if rule != nil && rule.Action == CommandActionReview {
 		review, err := FindCommandReview(asset.Owner, sessionId, text)
 		if err != nil {
 			return nil, nil, err
@@ -449,20 +550,45 @@ func (c *AgentCaller) checkCommand(asset *Asset, sessionId string, ruleText stri
 				"in a minute or two to run it once it is approved. The request expires in %d minutes.",
 				who, rule.GetDisplayName(), review.Name, int(CommandReviewTimeout.Minutes())), nil
 		case CommandReviewUsed:
-			return command, nil, nil
+		default:
+			command.Error = review.GetReviewOutcome()
+			err = AddCommand(command)
+			if err != nil {
+				return nil, nil, err
+			}
+			if review.Status == CommandReviewRejected {
+				c.countDenial()
+			}
+			return nil, agentError("Not run: %s. Do not try to do the same thing in another way, tell the user.", command.Error), nil
 		}
-		command.Error = review.GetReviewOutcome()
+	}
+
+	if res := c.countCommand(); res != nil {
+		command.Error = "the agent token has been paused: " + c.Token.PausedReason
 		err = AddCommand(command)
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, agentError("Not run: %s. Do not try to do the same thing in another way, tell the user.", command.Error), nil
+		return nil, res, nil
 	}
 	return command, nil, nil
 }
 
+// finish guards what the agent is about to get back, records the command with it, and returns it.
+func (c *AgentCaller) finish(command *Command, start time.Time, runErr error, res *AgentResult, known []string) *AgentResult {
+	res, g := guardAgentResult(res, known)
+	if res != nil {
+		command.Output = truncateBytes(res.Text, agentRecordOutputLimit)
+	}
+	command.Redacted, command.Withheld = g.Redacted, g.Withheld
+	c.recordCommand(command, start, runErr)
+	return res
+}
+
 func (c *AgentCaller) recordCommand(command *Command, start time.Time, runErr error) {
-	command.CreatedTime = start.Format(time.RFC3339)
+	if command.CreatedTime == "" {
+		command.CreatedTime = start.Format("2006-01-02T15:04:05.000000Z07:00")
+	}
 	command.Duration = time.Since(start).Milliseconds()
 	if runErr != nil {
 		command.Error = truncateRunes(runErr.Error(), 1000)
@@ -477,7 +603,10 @@ type agentAsset struct {
 	Name        string   `json:"name"`
 	DisplayName string   `json:"displayName,omitempty"`
 	Description string   `json:"description,omitempty"`
+	Protocol    string   `json:"protocol"`
+	Tools       string   `json:"tools"`
 	Os          string   `json:"os,omitempty"`
+	Database    string   `json:"database,omitempty"`
 	Tag         string   `json:"tag,omitempty"`
 	Accounts    []string `json:"accounts,omitempty"`
 }
@@ -491,7 +620,7 @@ func (c *AgentCaller) ListAssets() (*AgentResult, error) {
 
 	candidates := []*Asset{}
 	for _, asset := range assets {
-		if !strings.EqualFold(asset.Protocol, "SSH") {
+		if getAgentKind(asset) == "" {
 			continue
 		}
 		if len(c.Token.Assets) != 0 && !slices.Contains(c.Token.Assets, asset.Name) {
@@ -514,7 +643,12 @@ func (c *AgentCaller) ListAssets() (*AgentResult, error) {
 		if CheckConnectMethod(c.User, asset, "", ConnectMethodAgent) != nil {
 			continue
 		}
-		info := agentAsset{Name: asset.Name, DisplayName: asset.DisplayName, Description: asset.Description, Os: asset.Os, Tag: asset.Tag}
+		kind := getAgentKind(asset)
+		info := agentAsset{Name: asset.Name, DisplayName: asset.DisplayName, Description: asset.Description, Protocol: asset.Protocol, Tools: agentKindTools[kind], Os: asset.Os, Tag: asset.Tag}
+		if kind != agentKindSsh {
+			info.Os = ""
+			info.Database = asset.Database
+		}
 		accounts, err := GetAllowedAccounts(c.User, asset, c.ClientIp)
 		if err != nil {
 			return nil, err
@@ -525,7 +659,7 @@ func (c *AgentCaller) ListAssets() (*AgentResult, error) {
 		res = append(res, info)
 	}
 	if len(res) == 0 {
-		return &AgentResult{Text: "You can reach no SSH assets with this agent token. Ask an administrator for a permission."}, nil
+		return &AgentResult{Text: "You can reach no assets with this agent token. Ask an administrator for a permission."}, nil
 	}
 
 	data, err := json.MarshalIndent(res, "", "  ")
@@ -534,7 +668,18 @@ func (c *AgentCaller) ListAssets() (*AgentResult, error) {
 	}
 	text := string(data)
 	if c.Token.ReadOnly {
-		text += "\n\nThis agent token is read-only: you can read files, but not run commands or write files."
+		text += "\n\nThis agent token is read-only: you can read files and logs and run SQL that only reads, but not run commands, write files or change data."
+	}
+	if c.Token.RequireTask {
+		task, err := c.getTask()
+		if err != nil {
+			return nil, err
+		}
+		if task == nil {
+			text += "\n\nThis agent token requires a task: call start_task with what the user asked you to do and the assets you need before you use the other tools."
+		} else {
+			text += fmt.Sprintf("\n\nYour current task: %s", task.Summary)
+		}
 	}
 	return &AgentResult{Text: text}, nil
 }
@@ -600,16 +745,21 @@ func (c *AgentCaller) Exec(assetName string, account string, text string, timeou
 	if err != nil {
 		return nil, err
 	}
-	command, res, err := c.checkCommand(asset, s.id, text, text)
+	rule, err := matchJobRule(c.User, asset, text)
+	if err != nil {
+		return nil, err
+	}
+	command, res, err := c.checkCommand(asset, s.id, AgentToolExec, rule, text)
 	if err != nil || res != nil {
 		return res, err
 	}
+	known := getKnownSecrets(asset, target)
 
 	start := time.Now()
 	client, host, err := s.connect(target)
 	if err != nil {
-		c.recordCommand(command, start, fmt.Errorf("failed to connect: %s", err.Error()))
-		return agentError("Failed to connect to the asset: %s: %s", asset.Name, err.Error()), nil
+		res = agentError("Failed to connect to the asset: %s: %s", asset.Name, err.Error())
+		return c.finish(command, start, fmt.Errorf("failed to connect: %s", err.Error()), res, known), nil
 	}
 
 	// a command that outlives its timeout takes the connection down with it
@@ -635,16 +785,14 @@ func (c *AgentCaller) Exec(assetName string, account string, text string, timeou
 	if timedOut {
 		err = fmt.Errorf("timed out after %d seconds", timeout)
 	}
-	c.recordCommand(command, start, err)
-
 	out := output.String()
 	if out == "" {
 		out = "(no output)"
 	}
 	if err != nil {
-		return agentError("%s\n\n%s", err.Error(), out), nil
+		return c.finish(command, start, err, agentError("%s\n\n%s", err.Error(), out), known), nil
 	}
-	return &AgentResult{Text: fmt.Sprintf("Exit code: %d\n\n%s", code, out)}, nil
+	return c.finish(command, start, nil, &AgentResult{Text: fmt.Sprintf("Exit code: %d\n\n%s", code, out)}, known), nil
 }
 
 func openAgentSftp(s *agentSession, target *Asset) (*sftp.Client, func(), error) {
@@ -712,16 +860,20 @@ func (c *AgentCaller) ReadFile(assetName string, account string, path string, of
 		return nil, err
 	}
 	text := "sftp get " + path
-	command, res, err := c.checkCommand(asset, s.id, text, text)
+	rule, err := matchJobRule(c.User, asset, text)
+	if err != nil {
+		return nil, err
+	}
+	command, res, err := c.checkCommand(asset, s.id, AgentToolReadFile, rule, text)
 	if err != nil || res != nil {
 		return res, err
 	}
+	known := getKnownSecrets(asset, target)
 
 	start := time.Now()
 	sftpClient, closeSftp, err := openAgentSftp(s, target)
 	if err != nil {
-		c.recordCommand(command, start, err)
-		return agentError("Failed to connect to the asset: %s: %s", asset.Name, err.Error()), nil
+		return c.finish(command, start, err, agentError("Failed to connect to the asset: %s: %s", asset.Name, err.Error()), known), nil
 	}
 	defer closeSftp()
 
@@ -729,12 +881,11 @@ func (c *AgentCaller) ReadFile(assetName string, account string, path string, of
 	if err == nil && !existed {
 		err = fmt.Errorf("%s does not exist", path)
 	}
-	c.recordCommand(command, start, err)
 	if err != nil {
-		return agentError("Failed to read the file: %s", err.Error()), nil
+		return c.finish(command, start, err, agentError("Failed to read the file: %s", err.Error()), known), nil
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return &AgentResult{Text: fmt.Sprintf("%s is a binary file of %d bytes, which is not shown.", path, size)}, nil
+		return c.finish(command, start, nil, &AgentResult{Text: fmt.Sprintf("%s is a binary file of %d bytes, which is not shown.", path, size)}, known), nil
 	}
 
 	end := offset + int64(len(data))
@@ -745,7 +896,7 @@ func (c *AgentCaller) ReadFile(assetName string, account string, path string, of
 			header += fmt.Sprintf(", call again with offset %d for more", end)
 		}
 	}
-	return &AgentResult{Text: header + "\n\n" + strings.ToValidUTF8(string(data), "�")}, nil
+	return c.finish(command, start, nil, &AgentResult{Text: header + "\n\n" + strings.ToValidUTF8(string(data), "�")}, known), nil
 }
 
 // WriteFile writes a text file on the asset. The reviewers of a Review rule see the change as a diff.
@@ -781,6 +932,12 @@ func (c *AgentCaller) WriteFile(assetName string, account string, path string, c
 		return agentError("Failed to read the file to change: %s", err.Error()), nil
 	}
 	oldSum := sha256.Sum256(old)
+	if existed {
+		content, err = restoreGuardedLines(string(old), content, getKnownSecrets(asset, target))
+		if err != nil {
+			return agentError("%s", err.Error()), nil
+		}
+	}
 
 	ruleText := "sftp put " + path
 	var change string
@@ -795,12 +952,19 @@ func (c *AgentCaller) WriteFile(assetName string, account string, path string, c
 	if change == "" {
 		return &AgentResult{Text: fmt.Sprintf("%s already has this content, nothing is written.", path)}, nil
 	}
-	command, res, err := c.checkCommand(asset, s.id, ruleText, ruleText+"\n"+truncateBytes(change, agentRecordDiffLimit))
+	rule, err := matchJobRule(c.User, asset, ruleText)
+	if err != nil {
+		return nil, err
+	}
+	command, res, err := c.checkCommand(asset, s.id, AgentToolWriteFile, rule, ruleText+"\n"+truncateBytes(change, agentRecordDiffLimit))
 	if err != nil || res != nil {
 		return res, err
 	}
 
 	start := time.Now()
+	if res = c.countWrite(int64(len(content))); res != nil {
+		return c.finish(command, start, fmt.Errorf("the agent token has been paused: %s", c.Token.PausedReason), res, nil), nil
+	}
 	now, _, _, err := readAgentFile(sftpClient, path, 0, AgentWriteLimit+1)
 	if err == nil && sha256.Sum256(now) != oldSum {
 		err = fmt.Errorf("%s has changed since it was read, read it again and write the change again", path)
@@ -808,13 +972,51 @@ func (c *AgentCaller) WriteFile(assetName string, account string, path string, c
 	if err == nil {
 		err = writeAgentFile(sftpClient, path, content)
 	}
-	c.recordCommand(command, start, err)
 	if err != nil {
-		return agentError("Failed to write the file: %s", err.Error()), nil
+		return c.finish(command, start, err, agentError("Failed to write the file: %s", err.Error()), nil), nil
 	}
 
 	added, removed := countDiffLines(change)
-	return &AgentResult{Text: fmt.Sprintf("Wrote %d bytes to %s (+%d -%d lines).", len(content), path, added, removed)}, nil
+	return c.finish(command, start, nil, &AgentResult{Text: fmt.Sprintf("Wrote %d bytes to %s (+%d -%d lines).", len(content), path, added, removed)}, nil), nil
+}
+
+// restoreGuardedLines puts the secrets and withheld lines of the file back into the content the
+// agent writes, which it read with them taken out, so that writing a file back doesn't lose them.
+func restoreGuardedLines(old string, content string, known []string) (string, error) {
+	if !strings.Contains(content, "[REDACTED") && !strings.Contains(content, "[Casvisor withheld") {
+		return content, nil
+	}
+
+	guarded, _ := guardAgentText(old, known)
+	oldLines := strings.Split(old, "\n")
+	guardedLines := strings.Split(guarded, "\n")
+	originals := map[string]string{}
+	ambiguous := map[string]bool{}
+	if len(oldLines) == len(guardedLines) {
+		for i, line := range guardedLines {
+			if line == oldLines[i] {
+				continue
+			}
+			if original, ok := originals[line]; ok && original != oldLines[i] {
+				ambiguous[line] = true
+			}
+			originals[line] = oldLines[i]
+		}
+	}
+
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, "[REDACTED") && !strings.Contains(line, "[Casvisor withheld") {
+			continue
+		}
+		original, ok := originals[line]
+		if !ok || ambiguous[line] {
+			return "", fmt.Errorf("the content has a line Casvisor took a secret out of, which it can't put back: %q. "+
+				"Leave the lines with secrets as they are and change the others with exec instead, such as with sed", line)
+		}
+		lines[i] = original
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func writeAgentFile(sftpClient *sftp.Client, path string, content string) error {

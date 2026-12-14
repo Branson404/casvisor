@@ -34,6 +34,21 @@ type AgentTokenRequest struct {
 	Assets      []string `json:"assets"`
 	ReadOnly    bool     `json:"readOnly"`
 	Hours       int      `json:"hours"`
+	RequireTask bool     `json:"requireTask"`
+
+	SqlWrite       string `json:"sqlWrite"`
+	SqlSchema      string `json:"sqlSchema"`
+	SqlDestructive string `json:"sqlDestructive"`
+	MaxCommands    int    `json:"maxCommands"`
+	MaxWriteBytes  int64  `json:"maxWriteBytes"`
+	MaxDenials     int    `json:"maxDenials"`
+}
+
+// AgentTimeline is what the agent of a token did: its token, its tasks and its latest commands.
+type AgentTimeline struct {
+	Token    *object.AgentToken  `json:"token"`
+	Tasks    []*object.AgentTask `json:"tasks"`
+	Commands []*object.Command   `json:"commands"`
 }
 
 // NewAgentToken is an agent token just issued, with the token itself, shown once.
@@ -47,6 +62,7 @@ type NewAgentToken struct {
 // @Title GetAgentTokens
 // @Tag Agent Token API
 // @Description list the agent tokens that are still valid: the user's own, and those of the whole organization for administrators
+// @Param   all    query    bool  false        "Whether to list the revoked and expired ones too"
 // @Success 200 {array} object.AgentToken The Response object
 // @router /get-agent-tokens [get]
 func (c *ApiController) GetAgentTokens() {
@@ -60,7 +76,7 @@ func (c *ApiController) GetAgentTokens() {
 	if object.IsAdminUser(user) {
 		userId = ""
 	}
-	tokens, err := object.GetAgentTokens(user.Owner, userId)
+	tokens, err := object.GetAgentTokens(user.Owner, userId, c.Input().Get("all") == "true")
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
@@ -94,7 +110,7 @@ func (c *ApiController) AddAgentToken() {
 		if req.Hours <= 0 || req.Hours > demoAgentTokenHours {
 			req.Hours = demoAgentTokenHours
 		}
-		tokens, err := object.GetAgentTokens(user.Owner, getUserId(user))
+		tokens, err := object.GetAgentTokens(user.Owner, getUserId(user), false)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
@@ -117,7 +133,16 @@ func (c *ApiController) AddAgentToken() {
 		User:        getUserId(user),
 		Assets:      req.Assets,
 		ReadOnly:    req.ReadOnly,
-		ClientIp:    c.getClientIp(),
+		RequireTask: req.RequireTask,
+
+		SqlWrite:       req.SqlWrite,
+		SqlSchema:      req.SqlSchema,
+		SqlDestructive: req.SqlDestructive,
+		MaxCommands:    req.MaxCommands,
+		MaxWriteBytes:  req.MaxWriteBytes,
+		MaxDenials:     req.MaxDenials,
+
+		ClientIp: c.getClientIp(),
 	}, req.Hours)
 	if err != nil {
 		c.ResponseError(err.Error())
@@ -125,6 +150,108 @@ func (c *ApiController) AddAgentToken() {
 	}
 
 	c.ResponseOk(NewAgentToken{Name: token.GetId(), Token: value, ExpireTime: token.ExpireTime})
+}
+
+// getAgentTokenOfUser returns the agent token of the id when the user may see it: the user's own,
+// or any of the organization for administrators.
+func (c *ApiController) getAgentTokenOfUser(id string) (*object.AgentToken, bool) {
+	user := c.GetSessionUser()
+	if user == nil {
+		c.ResponseError("please sign in first")
+		return nil, false
+	}
+
+	token, err := object.GetAgentToken(id)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return nil, false
+	}
+	if token == nil || token.Owner != user.Owner && user.Owner != "built-in" {
+		c.ResponseError(fmt.Sprintf("the agent token: %s does not exist", id))
+		return nil, false
+	}
+	if token.User != getUserId(user) && !object.IsAdminUser(user) {
+		c.ResponseError(fmt.Sprintf("the agent token: %s does not exist", id))
+		return nil, false
+	}
+	return token, true
+}
+
+// GetAgentTimeline
+// @Title GetAgentTimeline
+// @Tag Agent Token API
+// @Description get what the AI agent of a token did: the token, the tasks it declared and its latest commands, with what each returned and who approved it
+// @Param   id    query    string  true        "The id of the agent token"
+// @Success 200 {object} controllers.AgentTimeline The Response object
+// @router /get-agent-timeline [get]
+func (c *ApiController) GetAgentTimeline() {
+	token, ok := c.getAgentTokenOfUser(c.Input().Get("id"))
+	if !ok {
+		return
+	}
+
+	tasks, err := object.GetAgentTasks(token)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	commands, err := object.GetAgentTokenCommands(token.Owner, token.GetId(), 1000)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.ResponseOk(AgentTimeline{Token: token, Tasks: tasks, Commands: commands})
+}
+
+// PauseAgentToken
+// @Title PauseAgentToken
+// @Tag Agent Token API
+// @Description pause the AI agent of a token, the user's own or, for administrators, any of the organization: it ends its sessions and nothing runs with the token until it is resumed
+// @Param   id    query    string  true        "The id of the agent token"
+// @Success 200 {object} controllers.Response The Response object
+// @router /pause-agent-token [post]
+func (c *ApiController) PauseAgentToken() {
+	token, ok := c.getAgentTokenOfUser(c.Input().Get("id"))
+	if !ok {
+		return
+	}
+	if !token.IsActive(time.Now()) {
+		c.ResponseError("the agent token has been revoked or has expired")
+		return
+	}
+
+	err := object.PauseAgentToken(token, fmt.Sprintf("paused by %s", getUserId(c.GetSessionUser())))
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	c.ResponseOk()
+}
+
+// ResumeAgentToken
+// @Title ResumeAgentToken
+// @Tag Agent Token API
+// @Description resume the AI agent of a paused token and start the counts of its limits again from 0
+// @Param   id    query    string  true        "The id of the agent token"
+// @Success 200 {object} controllers.Response The Response object
+// @router /resume-agent-token [post]
+func (c *ApiController) ResumeAgentToken() {
+	token, ok := c.getAgentTokenOfUser(c.Input().Get("id"))
+	if !ok {
+		return
+	}
+	if !token.IsActive(time.Now()) {
+		c.ResponseError("the agent token has been revoked or has expired")
+		return
+	}
+
+	err := object.ResumeAgentToken(token)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	c.ResponseOk()
 }
 
 // RevokeAgentToken

@@ -373,6 +373,9 @@ func notifyCommandReview(review *CommandReview, created bool) {
 			{"comment", "Comment", review.Comment},
 		},
 	}
+	if review.Task != "" {
+		event.Fields = append(event.Fields, WebhookField{"task", "Task of the AI agent", review.Task})
+	}
 	if created {
 		event.Type, event.Title, event.Time = WebhookEventCommandReviewCreated, "Command waiting for review", review.CreatedTime
 		event.Fields = append(event.Fields, WebhookField{"expireTime", "Expire time", review.ExpireTime})
@@ -504,6 +507,21 @@ func notifyReportFailed(report *Report, message string, time string) {
 		Fields: []WebhookField{
 			{"report", "Report", report.Name},
 			{"reason", "Reason", message},
+		},
+	})
+}
+
+func notifyAgentTokenPaused(token *AgentToken) {
+	_, user := util.GetOwnerAndNameFromIdNoCheck(token.User)
+	sendWebhooks(&WebhookEvent{
+		Type:         WebhookEventAgentTokenPaused,
+		Title:        "AI agent paused",
+		Time:         token.PausedTime,
+		Organization: token.Owner,
+		User:         user,
+		Fields: []WebhookField{
+			{"token", "Agent token", token.GetDisplayName()},
+			{"reason", "Reason", token.PausedReason},
 		},
 	})
 }

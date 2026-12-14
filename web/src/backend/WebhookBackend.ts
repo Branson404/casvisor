@@ -31,6 +31,7 @@ export const WebhookEvents = [
   "account_risk.found",
   "account_backup.failed",
   "report.failed",
+  "agent_token.paused",
 ];
 
 export function getWebhooks(owner: string, params: ListParams = {}) {

@@ -2236,6 +2236,32 @@
                 }
             }
         },
+        "/get-agent-timeline": {
+            "get": {
+                "tags": [
+                    "Agent Token API"
+                ],
+                "description": "get what the AI agent of a token did: the token, the tasks it declared and its latest commands, with what each returned and who approved it",
+                "operationId": "ApiController.GetAgentTimeline",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "id",
+                        "description": "The id of the agent token",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The Response object",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.AgentTimeline"
+                        }
+                    }
+                }
+            }
+        },
         "/get-agent-tokens": {
             "get": {
                 "tags": [
@@ -2243,6 +2269,14 @@
                 ],
                 "description": "list the agent tokens that are still valid: the user's own, and those of the whole organization for administrators",
                 "operationId": "ApiController.GetAgentTokens",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "all",
+                        "description": "Whether to list the revoked and expired ones too",
+                        "type": "boolean"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "The Response object",
@@ -4326,6 +4360,32 @@
                 }
             }
         },
+        "/pause-agent-token": {
+            "post": {
+                "tags": [
+                    "Agent Token API"
+                ],
+                "description": "pause the AI agent of a token, the user's own or, for administrators, any of the organization: it ends its sessions and nothing runs with the token until it is resumed",
+                "operationId": "ApiController.PauseAgentToken",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "id",
+                        "description": "The id of the agent token",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The Response object",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/push-asset-account": {
             "post": {
                 "tags": [
@@ -4518,6 +4578,32 @@
                         "description": "The Response object",
                         "schema": {
                             "$ref": "#/definitions/object.AccountRestoreReport"
+                        }
+                    }
+                }
+            }
+        },
+        "/resume-agent-token": {
+            "post": {
+                "tags": [
+                    "Agent Token API"
+                ],
+                "description": "resume the AI agent of a paused token and start the counts of its limits again from 0",
+                "operationId": "ApiController.ResumeAgentToken",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "id",
+                        "description": "The id of the agent token",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The Response object",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.Response"
                         }
                     }
                 }
@@ -5877,6 +5963,27 @@
                 }
             }
         },
+        "controllers.AgentTimeline": {
+            "title": "AgentTimeline",
+            "type": "object",
+            "properties": {
+                "commands": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/object.Command"
+                    }
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/object.AgentTask"
+                    }
+                },
+                "token": {
+                    "$ref": "#/definitions/object.AgentToken"
+                }
+            }
+        },
         "controllers.AgentTokenRequest": {
             "title": "AgentTokenRequest",
             "type": "object",
@@ -5894,8 +6001,32 @@
                     "type": "integer",
                     "format": "int64"
                 },
+                "maxCommands": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "maxDenials": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "maxWriteBytes": {
+                    "type": "integer",
+                    "format": "int64"
+                },
                 "readOnly": {
                     "type": "boolean"
+                },
+                "requireTask": {
+                    "type": "boolean"
+                },
+                "sqlDestructive": {
+                    "type": "string"
+                },
+                "sqlSchema": {
+                    "type": "string"
+                },
+                "sqlWrite": {
+                    "type": "string"
                 }
             }
         },
@@ -6611,6 +6742,45 @@
                 }
             }
         },
+        "object.AgentTask": {
+            "title": "AgentTask",
+            "type": "object",
+            "properties": {
+                "assets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "createdTime": {
+                    "type": "string"
+                },
+                "finishedTime": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "owner": {
+                    "type": "string"
+                },
+                "result": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "type": "string"
+                }
+            }
+        },
         "object.AgentToken": {
             "title": "AgentToken",
             "type": "object",
@@ -6624,8 +6794,16 @@
                 "clientIp": {
                     "type": "string"
                 },
+                "commandCount": {
+                    "type": "integer",
+                    "format": "int64"
+                },
                 "createdTime": {
                     "type": "string"
+                },
+                "denialCount": {
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "displayName": {
                     "type": "string"
@@ -6639,20 +6817,54 @@
                 "lastUsedTime": {
                     "type": "string"
                 },
+                "maxCommands": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "maxDenials": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "maxWriteBytes": {
+                    "type": "integer",
+                    "format": "int64"
+                },
                 "name": {
                     "type": "string"
                 },
                 "owner": {
                     "type": "string"
                 },
+                "pausedReason": {
+                    "type": "string"
+                },
+                "pausedTime": {
+                    "type": "string"
+                },
                 "readOnly": {
+                    "type": "boolean"
+                },
+                "requireTask": {
                     "type": "boolean"
                 },
                 "revokedBy": {
                     "type": "string"
                 },
+                "sqlDestructive": {
+                    "type": "string"
+                },
+                "sqlSchema": {
+                    "type": "string"
+                },
+                "sqlWrite": {
+                    "type": "string"
+                },
                 "user": {
                     "type": "string"
+                },
+                "writeBytes": {
+                    "type": "integer",
+                    "format": "int64"
                 }
             }
         },
@@ -7096,6 +7308,9 @@
                 "action": {
                     "type": "string"
                 },
+                "agentToken": {
+                    "type": "string"
+                },
                 "asset": {
                     "type": "string"
                 },
@@ -7118,11 +7333,18 @@
                 "operator": {
                     "type": "string"
                 },
+                "output": {
+                    "type": "string"
+                },
                 "owner": {
                     "type": "string"
                 },
                 "protocol": {
                     "type": "string"
+                },
+                "redacted": {
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "review": {
                     "type": "string"
@@ -7144,11 +7366,21 @@
                     "type": "integer",
                     "format": "int64"
                 },
+                "task": {
+                    "type": "string"
+                },
                 "text": {
+                    "type": "string"
+                },
+                "tool": {
                     "type": "string"
                 },
                 "user": {
                     "type": "string"
+                },
+                "withheld": {
+                    "type": "integer",
+                    "format": "int64"
                 }
             }
         },
@@ -7198,7 +7430,13 @@
                 "status": {
                     "type": "string"
                 },
+                "task": {
+                    "type": "string"
+                },
                 "text": {
+                    "type": "string"
+                },
+                "tool": {
                     "type": "string"
                 },
                 "updatedTime": {

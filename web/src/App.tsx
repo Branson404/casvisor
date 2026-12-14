@@ -127,6 +127,7 @@ export default function App() {
           <Route path="/reports/:owner/:name" element={page("ReportEditPage")} />
           <Route path="/ssh-keys" element={page("SshKeyListPage")} />
           <Route path="/agent-tokens" element={page("AgentTokenListPage")} />
+          <Route path="/agent-tokens/:owner/:name" element={page("AgentTokenTimelinePage")} />
           <Route path="/agent-reviews" element={page("AgentReviewListPage")} />
           <Route path="/database-tokens" element={page("DatabaseTokenListPage")} />
           <Route path="/account" element={page("AccountPage")} />

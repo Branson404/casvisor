@@ -53,6 +53,9 @@ type CommandReview struct {
 	Protocol string `xorm:"varchar(20)" json:"protocol"`
 	Text     string `xorm:"mediumtext" json:"text"`
 	Rule     string `xorm:"varchar(200)" json:"rule"`
+	// Task is what the AI agent said it was doing, and Tool the tool it called
+	Task string `xorm:"varchar(1000)" json:"task,omitempty"`
+	Tool string `xorm:"varchar(50)" json:"tool,omitempty"`
 
 	Status       string `xorm:"varchar(20) index" json:"status"`
 	ExpireTime   string `xorm:"varchar(100)" json:"expireTime"`
@@ -95,6 +98,8 @@ func AddCommandReview(command *Command, rule *CommandRule) (*CommandReview, erro
 		Protocol:    command.Protocol,
 		Text:        command.Text,
 		Rule:        rule.GetId(),
+		Task:        command.TaskSummary,
+		Tool:        command.Tool,
 		Status:      CommandReviewPending,
 		ExpireTime:  now.Add(CommandReviewTimeout).Format(time.RFC3339),
 	}

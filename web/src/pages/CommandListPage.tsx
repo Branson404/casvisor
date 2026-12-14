@@ -24,6 +24,7 @@ import {dateColumn, textColumn} from "@/components/crud/columns";
 import type {ColumnDef, TableQuery} from "@/components/crud/types";
 import {useAccount} from "@/hooks/use-account";
 import {BrowserProtocol, isDatabaseProtocol, WebProtocol} from "@/lib/asset";
+import {getAgentRuleLabel, isBuiltinAgentRule} from "@/lib/agent";
 import * as Setting from "@/lib/setting";
 import {CommandActionBadge} from "@/pages/CommandRuleListPage";
 
@@ -105,9 +106,15 @@ export default function CommandListPage() {
       dataIndex: "rule",
       title: i18next.t("command:Rule"),
       width: 170,
-      render: (value) => (value ? (
-        <Link to={`/command-rules/${Setting.getIdPath(value)}`} className="underline-offset-4 hover:underline">{Setting.getShortName(value)}</Link>
-      ) : null),
+      render: (value) => {
+        if (!value) {
+          return null;
+        }
+        if (isBuiltinAgentRule(value)) {
+          return <span className="text-xs">{getAgentRuleLabel(value)}</span>;
+        }
+        return <Link to={`/command-rules/${Setting.getIdPath(value)}`} className="underline-offset-4 hover:underline">{Setting.getShortName(value)}</Link>;
+      },
     },
     {
       dataIndex: "reviewer",

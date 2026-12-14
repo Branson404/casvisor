@@ -44,6 +44,16 @@ type Command struct {
 	StatusCode int    `json:"statusCode"`
 	Duration   int64  `json:"duration"`
 	Error      string `xorm:"varchar(1000)" json:"error"`
+
+	// the agent token, the tool and the task of a command run by an AI agent, what the agent got
+	// back and how many secrets and lines were taken out of it
+	AgentToken  string `xorm:"varchar(200) index" json:"agentToken,omitempty"`
+	Tool        string `xorm:"varchar(50)" json:"tool,omitempty"`
+	Task        string `xorm:"varchar(100)" json:"task,omitempty"`
+	TaskSummary string `xorm:"-" json:"-"`
+	Output      string `xorm:"mediumtext" json:"output,omitempty"`
+	Redacted    int    `json:"redacted,omitempty"`
+	Withheld    int    `json:"withheld,omitempty"`
 }
 
 func GetCommandCount(owner, field, value string) (int64, error) {
@@ -89,6 +99,13 @@ func AddCommand(command *Command) error {
 	owner, name := util.GetOwnerAndNameFromIdNoCheck(command.Session)
 	_, err = adapter.engine.ID(core.PK{owner, name}).Incr("command_count").Update(&Session{})
 	return err
+}
+
+// GetAgentTokenCommands returns the latest commands of the agent of a token, the latest first.
+func GetAgentTokenCommands(owner string, tokenId string, limit int) ([]*Command, error) {
+	commands := []*Command{}
+	err := adapter.engine.Where("owner = ? and agent_token = ?", owner, tokenId).Desc("created_time").Limit(limit).Find(&commands)
+	return commands, err
 }
 
 // UpdateCommandResult saves how a SQL statement recorded before it ran turned out.
