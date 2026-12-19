@@ -125,6 +125,7 @@ export const Countries = [
   {label: "Français", key: "fr", country: "FR", alt: "Français"},
   {label: "Deutsch", key: "de", country: "DE", alt: "Deutsch"},
   {label: "Indonesia", key: "id", country: "ID", alt: "Indonesia"},
+  {label: "Italiano", key: "it", country: "IT", alt: "Italiano"},
   {label: "日本語", key: "ja", country: "JP", alt: "日本語"},
   {label: "한국어", key: "ko", country: "KR", alt: "한국어"},
   {label: "Русский", key: "ru", country: "RU", alt: "Русский"},

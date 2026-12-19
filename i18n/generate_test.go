@@ -19,7 +19,7 @@ import "testing"
 func TestGenerateI18nStrings(t *testing.T) {
 	words := parseToData()
 
-	for _, lang := range []string{"en", "zh", "fr", "de", "id", "ja", "ko", "ru", "es"} {
+	for _, lang := range []string{"en", "zh", "fr", "de", "id", "it", "ja", "ko", "ru", "es"} {
 		data := readI18nFile(lang)
 		addMissingData(data, words)
 		writeI18nFile(lang, data)

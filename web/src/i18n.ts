@@ -17,7 +17,7 @@ import {initReactI18next} from "react-i18next";
 import * as Conf from "./Conf";
 import en from "./locales/en/data.json";
 
-export const SupportedLanguages = ["en", "zh", "es", "fr", "de", "id", "ja", "ko", "ru"];
+export const SupportedLanguages = ["en", "zh", "es", "fr", "de", "id", "it", "ja", "ko", "ru"];
 
 const localeLoaders = import.meta.glob("./locales/*/data.json");
 
