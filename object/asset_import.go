@@ -463,6 +463,9 @@ func getAssetChanges(old *Asset, asset *Asset) []string {
 	if old.Password != asset.Password {
 		res = append(res, "password")
 	}
+	if old.ElevationPassword != asset.ElevationPassword {
+		res = append(res, "elevationPassword")
+	}
 	if old.PrivateKey != asset.PrivateKey {
 		res = append(res, "privateKey")
 	}
